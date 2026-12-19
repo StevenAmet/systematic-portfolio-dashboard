@@ -3,12 +3,56 @@ import math
 import numpy as np
 import pandas as pd
 import streamlit as st
+import altair as alt
 from engine import (TICKERS, demo_prices, optimise, trade_plan, reconcile,
                     parse_symbols, search_equities, load_global_market)
 
 st.set_page_config(page_title='Systematic Portfolio Implementation', layout='wide')
-st.title('Systematic Portfolio Implementation')
-st.caption('Created by Steven Amet • Global equities • independent research prototype • simulated orders only • no broker connectivity')
+
+st.markdown("""
+<style>
+.block-container {max-width: 1680px; padding: 1.65rem 2rem 2.5rem;}
+[data-testid="stSidebar"] {border-right: 1px solid #293C54;}
+[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {gap: .75rem;}
+[data-testid="stMetric"] {
+  background: linear-gradient(150deg,#142438,#101B2A 72%);
+  border: 1px solid #29415D; border-radius: 10px;
+  padding: .8rem 1rem .7rem; min-height: 100px;
+}
+[data-testid="stMetricValue"] {color: #82BEFF; font-weight:650; letter-spacing:-.025em; font-size:clamp(1.25rem,2vw,1.9rem);}
+[data-testid="stMetricLabel"] {color:#B4C4D9;}
+[data-testid="stVerticalBlockBorderWrapper"],[data-testid="stVerticalBlock"][style*="border"] {
+  border-color:#293C54!important; border-radius:12px!important;background:#101B2A;
+}
+[data-testid="stHeading"] h3 {font-size:1rem;letter-spacing:.005em;padding-top:.05rem;padding-bottom:.1rem;}
+.hero {padding:20px 24px;border:1px solid #2A405B;border-radius:13px;
+  background:radial-gradient(ellipse at 94% 0%,#1F3E61 0%,transparent 58%),linear-gradient(110deg,#14273D,#0E1828 62%);
+  margin:0 0 .4rem;border-left:4px solid #4B9DFF;}
+.hero h1 {font-size:clamp(1.45rem,2.4vw,2.15rem);line-height:1.15;padding:0;margin:.4rem 0 .5rem;letter-spacing:-.025em;}
+.hero-kicker {color:#83BFFF;font-size:.72rem;text-transform:uppercase;font-weight:700;letter-spacing:.14em;}
+.hero-detail {font-size:.88rem;color:#B5C9E0;}
+.sidebar-brand {font-size:1.15rem;font-weight:700;color:#E8EFF8;}
+.sidebar-brand span {color:#4B9DFF;}
+.sidebar-sub {font-size:.75rem;color:#9AADC5;}
+@media (max-width:800px) {
+  .block-container {padding:1rem .8rem;}
+  .hero {padding:16px;}
+  [data-testid="stMetricValue"] {font-size:1.65rem;}
+}
+</style>
+""", unsafe_allow_html=True)
+BLUE = "#4B9DFF"
+CYAN = "#4ED6DE"
+PALETTE = [BLUE,CYAN,"#9EAEFF","#B6D8F7","#7498C1","#83A7A0","#9CC3FF","#B7A7DA","#61B5BE","#D9E5F8"]
+
+def render_header(kicker, title, detail, sidebar_name):
+    # All arguments supplied by the app are static strings.
+    st.markdown(f'<div class="hero"><div class="hero-kicker">{kicker}</div><h1>{title}</h1><div class="hero-detail">{detail}</div></div>',unsafe_allow_html=True)
+    st.sidebar.markdown(f'<div class="sidebar-brand"><span>◆</span> {sidebar_name}</div><div class="sidebar-sub">Steven Amet · Research platform</div>',unsafe_allow_html=True)
+
+render_header("Portfolio management terminal","Systematic Portfolio Implementation","Global equities · Optimisation · Rebalancing · Investment controls | Steven Amet","Systematic Portfolio")
+st.caption("Independent research prototype · Simulated orders only · No broker connectivity")
+
 st.caption('Hover over the small help icons and table column headings for definitions and examples. Each tab also has a short reading guide.')
 
 # Centralised definitions: keep educational text independent of model calculations.
@@ -77,7 +121,15 @@ META_HELP = {
     'Latest_equity_date': ('Latest available close', 'Most recent daily equity observation returned by the provider; it may be later than the common valuation date.'),
 }
 
-with st.expander('How to use this dashboard', expanded=False):
+@st.cache_data(ttl=1800, show_spinner=False)
+def load_prices(symbols, base):
+    return load_global_market(symbols, base)
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def find_stocks(query):
+    return search_equities(query)
+
+with st.sidebar.expander('How to use this dashboard', expanded=False):
     st.markdown("""**1. Select the investment universe** and base currency; load the prices if using Yahoo Finance.
 
 **2. Set portfolio assumptions**: starting NAV, external cash flow, target cash and the stock weight cap.
@@ -87,14 +139,6 @@ with st.expander('How to use this dashboard', expanded=False):
 **4. Review the target weights**, inspect the simulated buy/sell orders and test the reconciliation controls. Export the results to Excel if needed.
 
 The portfolio starts from hypothetical equal-weight equity holdings and 5% cash. It is not a live portfolio, an investment recommendation or a backtest of strategy performance.""")
-
-@st.cache_data(ttl=1800, show_spinner=False)
-def load_prices(symbols, base):
-    return load_global_market(symbols, base)
-
-@st.cache_data(ttl=1800, show_spinner=False)
-def find_stocks(query):
-    return search_equities(query)
 
 mode = st.sidebar.radio('Data source', ['Synthetic demonstration', 'Yahoo Finance (Global equities)'], help=HELP['source'])
 if mode.startswith('Synthetic'):
@@ -198,27 +242,93 @@ if base not in exposure.index:
 exposure.loc[base,'Current_weight'] += (cash+flow)/nav
 exposure.loc[base,'Target_weight'] += cash_after/nav
 exposure = exposure.sort_index()
-a,b,c,d = st.columns(4)
-a.metric('Post-flow NAV',f'{base} {nav:,.0f}', help='Starting NAV plus net subscriptions/redemptions, before trading. The model assumes no trading costs.')
-b.metric('Target cash',f'{base} {cash_after:,.0f}', help='Cash remaining after all intended orders are fully executed; equals the target cash percentage of post-flow NAV.')
-c.metric('Gross traded value',f'{base} {orders.Order_value.abs().sum():,.0f}', help='Sum of absolute buy and sell values in base currency. This measures gross trading activity, not net cash flow or profit.')
+# Display-only diagnostics using the same sample and covariance as the optimiser.
+returns = prices.dropna().sort_index().pct_change().dropna().tail(252)
+covariance = returns.cov().to_numpy() * 252 + np.eye(len(scores)) * 1e-8
+w_current = scores.Current_weight.to_numpy()
+w_target = scores.Target_weight.to_numpy()
+vol_current = math.sqrt(max(0., float(w_current @ covariance @ w_current)))
+vol_target = math.sqrt(max(0., float(w_target @ covariance @ w_target)))
+weight_change = scores.Target_weight - scores.Current_weight
+gross_weight_change = float(weight_change.abs().sum())
+def compact_money(value):
+    if abs(value)>=1e9: return f'{base} {value/1e9:,.2f}bn'
+    if abs(value)>=1e6: return f'{base} {value/1e6:,.2f}m'
+    if abs(value)>=1e3: return f'{base} {value/1e3:,.1f}k'
+    return f'{base} {value:,.0f}'
+
+a,b,c,d,e = st.columns(5)
+a.metric('Post-flow NAV',compact_money(nav), help=f'Starting NAV plus net subscriptions/redemptions, before trading. Exact value: {base} {nav:,.2f}. The model assumes no trading costs.')
+b.metric('Target cash',compact_money(cash_after), help=f'Cash remaining after all intended orders are fully executed; exact value: {base} {cash_after:,.2f}. Equals target cash percentage of post-flow NAV.')
+c.metric('Gross traded value',compact_money(orders.Order_value.abs().sum()), help=f'Sum of absolute buy and sell values in base currency: {base} {orders.Order_value.abs().sum():,.2f}. Gross trading activity, not net cash flow or profit.')
 d.metric('Orders',int((orders.Side!='HOLD').sum()), help='Number of securities with a simulated BUY or SELL instruction; HOLD rows are excluded.')
-t1,t2,t3,t4 = st.tabs(['Portfolio construction','Rebalance & orders','Controls & reconciliation','Data & export'])
+e.metric('Target volatility',f'{vol_target:.2%}',help='Estimated annualised volatility from the same historical covariance model used by the optimiser; cash is assumed risk-free. Not a forecast.')
+st.caption(f'{len(scores)} securities · {base} base currency · Valuation date: {prices.index[-1].date()} · {solver} optimiser')
+
+def allocation_donut():
+    # Aggregate only for display. Full constituent weights remain in Portfolio construction.
+    ranked=scores.Target_weight.sort_values(ascending=False)
+    positive=ranked[ranked>1e-8]
+    pieces=positive.iloc[:5].copy()
+    if len(positive)>5:
+        pieces.loc['Other securities']=positive.iloc[5:].sum()
+    if cash_after/nav>1e-8:
+        pieces.loc['Cash']=cash_after/nav
+    data=pieces.rename('Weight').rename_axis('Allocation').reset_index()
+    if data.empty:
+        st.info('No positive target positions.')
+        return
+    chart=alt.Chart(data).mark_arc(innerRadius=52,outerRadius=86,stroke="#101B2A",strokeWidth=2).encode(
+        theta=alt.Theta('Weight:Q'),
+        color=alt.Color('Allocation:N',sort=data.Allocation.tolist(),
+                       scale=alt.Scale(range=PALETTE[:len(data)]),legend=alt.Legend(title=None,orient='bottom',columns=2)),
+        tooltip=[alt.Tooltip('Allocation:N'),alt.Tooltip('Weight:Q',format='.1%')]
+    ).properties(height=235)
+    st.altair_chart(chart,use_container_width=True)
+
+t0,t1,t2,t3,t4 = st.tabs(['Overview','Portfolio construction','Rebalance & orders','Controls & reconciliation','Data & export'])
+with t0:
+    left,right=st.columns([1.5,1])
+    with left:
+        with st.container(border=True):
+            st.subheader('Current vs target weights',help='Stock allocations as a percentage of post-flow NAV. Cash is shown separately in the target mix.')
+            # Limit only the compact overview; full weights are always in the original construction tab.
+            top=scores.assign(_rank=scores[['Current_weight','Target_weight']].abs().max(axis=1)).nlargest(12,'_rank')
+            st.bar_chart(top[['Current_weight','Target_weight']]*100,height=235,stack=False,color=[BLUE,CYAN],y_label='Weight (%)')
+            if len(scores)>12: st.caption('Top 12 by maximum absolute current or target weight; complete weights in Portfolio construction.')
+    with right:
+        with st.container(border=True):
+            st.subheader('Target allocation mix',help='Five largest positive target positions, other securities combined, and intended cash; full values are in Portfolio construction. Chart excludes numerical near-zero weights.')
+            allocation_donut()
+            st.caption(f'Intended target cash: {cash_after/nav:.1%} of post-flow NAV.')
+    left,right=st.columns([1.5,1])
+    with left:
+        with st.container(border=True):
+            st.subheader('Historical security trends',help='Rebased adjusted prices for the five largest target weights. These are individual security histories, not performance of the optimised portfolio.')
+            shown=scores.Target_weight.nlargest(min(5,len(scores))).index
+            hist=prices[shown]/prices[shown].iloc[0]*100
+            st.line_chart(hist,height=245,color=PALETTE[:len(shown)],y_label='Index (start = 100)')
+            st.caption(f'Base currency: {base}. All securities are available in Data & export.')
+    with right:
+        with st.container(border=True):
+            st.subheader('Implementation highlights')
+            st.markdown('**Estimated volatility**')
+            st.write(f'Current {vol_current:.2%} → Target {vol_target:.2%} (annualised historical estimate).')
+            st.markdown('**Simulated trade instructions**')
+            buys=int((orders.Side=='BUY').sum()); sells=int((orders.Side=='SELL').sum()); holds=int((orders.Side=='HOLD').sum())
+            st.write(f'{buys} buys · {sells} sells · {holds} holds')
+            st.markdown('**Gross weight change**')
+            st.write(f'{gross_weight_change:.2%} of post-flow NAV, excluding cash.')
+            st.markdown('**Largest target position**')
+            st.write(f'{scores.Target_weight.idxmax()} · {scores.Target_weight.max():.1%}')
+            st.caption('Hypothetical positions, no execution costs, no live trading. Use the controls and reconciliation tab to review numerical checks.')
+
 with t1:
     st.subheader('Portfolio construction', help=HELP['construction'])
     st.caption(f'Six-month momentum signal; annualised historical covariance; long-only allocation with cash and single-name constraints. Returns measured in {base}.')
     st.subheader('Current versus target weights', help='Compare the current hypothetical portfolio against the desired post-trade allocation. Weight differences determine the direction and size of simulated orders.')
     st.bar_chart(scores[['Current_weight','Target_weight']]*100,y_label='Weight (%)')
     st.dataframe(scores.style.format('{:.2%}'), column_config=columns_with_help(WEIGHT_HELP))
-    # Display-only diagnostics using the same sample and covariance as the optimiser.
-    returns = prices.dropna().sort_index().pct_change().dropna().tail(252)
-    covariance = returns.cov().to_numpy() * 252 + np.eye(len(scores)) * 1e-8
-    w_current = scores.Current_weight.to_numpy()
-    w_target = scores.Target_weight.to_numpy()
-    vol_current = math.sqrt(max(0., float(w_current @ covariance @ w_current)))
-    vol_target = math.sqrt(max(0., float(w_target @ covariance @ w_target)))
-    weight_change = scores.Target_weight - scores.Current_weight
-    gross_weight_change = float(weight_change.abs().sum())
     st.subheader('Understanding the model result', help='Estimated portfolio volatility uses the same historical covariance matrix as the optimiser, including the small numerical stabiliser. Cash is assumed to have zero volatility and zero covariance. These are historical estimates, not forecasts.')
     m1,m2,m3 = st.columns(3)
     m1.metric('Current estimated volatility', f'{vol_current:.2%}', help='Annualised volatility of current equity weights measured against post-flow NAV, assuming cash has no volatility.')
@@ -304,3 +414,4 @@ with t4:
             if name in ('Weights','Currency allocation'):
                 ws.set_column(1,len(frame.columns),19,writer.book.add_format({'num_format':'0.00%'}))
     st.download_button('Download Excel analysis',output.getvalue(),'systematic_portfolio.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', help='Export all ten original worksheets: weights, orders, reconciliation, controls, adjusted prices, assumptions, reference closes, currency allocation, market metadata and FX history.')
+
